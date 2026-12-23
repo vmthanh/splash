@@ -1410,8 +1410,6 @@ def _native_command(
     relaunch_context=None,
     gpu_share=None,
     video_format=None,
-    prefill_bound_ms=None,
-    prefill_bound_scope=None,
 ):
     """The engine's command line serving model_root, a relaunch's with
     `relaunch_context`, the context the first engine served, and `gpu_share`,
@@ -1425,10 +1423,8 @@ def _native_command(
     which the engine stages whole where its tower takes video."""
     if gpu_share is not None:
         args = argparse.Namespace(**{**vars(args), "gpu_share": gpu_share})
-    if prefill_bound_ms is None:
-        prefill_bound_ms = _prefill_bound(args)
-    if prefill_bound_scope is None:
-        prefill_bound_scope = _prefill_bound_scope(args)
+    prefill_bound_ms = _prefill_bound(args)
+    prefill_bound_scope = _prefill_bound_scope(args)
     command = [
         args.binary,
         "serve-native",
@@ -1454,46 +1450,22 @@ def _native_command(
     return command
 
 
-def _shorter_prefill_after_display_stall(
-    args, model_root, gpu_share=lambda: None, video_format=None
-):
-    """Relaunch command policy: macOS aborts a GPU command that holds the
-    GPU while the display needs it, and how long it tolerates depends on
-    the Mac and display load. Some Macs abort a long command however it is
-    split into command buffers, so the first such abort bounds whole
-    commands instead; each later one halves the bound for the next engine.
-    `gpu_share` gives the share POST /v1/gpu-share set last, if any;
-    `video_format` is the first engine's, which the next one keeps."""
+def _shorter_prefill_after_display_stall(args, failure):
+    """Adjust only the next launches' prefill settings. Bound whole commands
+    on the first display stall, then halve the bound down to the floor."""
+    if args.prefill_mode != "bounded" or DISPLAY_STALL_ABORT not in str(failure):
+        return
     bound = _prefill_bound(args)
-    scope = _prefill_bound_scope(args)
-
-    def command_after_failure(failure, first_ready=None):
-        nonlocal bound, scope
-        if args.prefill_mode != "bounded" or DISPLAY_STALL_ABORT not in str(failure):
-            return None
-        if scope == "buffer":
-            scope = "command"
-        elif bound <= PREFILL_BOUND_FLOOR_MS:
-            return None
-        else:
-            bound = max(PREFILL_BOUND_FLOOR_MS, bound // 2)
-        print_status(
-            f"Prefill bound · {bound} ms per {scope} after a macOS display-stall abort",
-            error=True,
-        )
-        context = None if first_ready is None else first_ready.max_context_tokens
-        # Built as each engine launches, with the GPU share set by then.
-        return lambda: _native_command(
-            args,
-            model_root,
-            context,
-            gpu_share(),
-            video_format,
-            prefill_bound_ms=bound,
-            prefill_bound_scope=scope,
-        )
-
-    return command_after_failure
+    if _prefill_bound_scope(args) == "command":
+        if bound <= PREFILL_BOUND_FLOOR_MS:
+            return
+        bound = max(PREFILL_BOUND_FLOOR_MS, bound // 2)
+    args.prefill_bound_scope = "command"
+    args.prefill_bound_ms = bound
+    print_status(
+        f"Prefill bound · {bound} ms per command after a macOS display-stall abort",
+        error=True,
+    )
 
 
 def _raise_descriptor_limit():
@@ -1734,10 +1706,11 @@ def main():
         # the 27B and the 35B, they take 1.2-1.3 s of a 12.2 s start. A
         # failure here closes the engine (finally, below); one of the
         # engine's is raised by wait_ready.
+        relaunch_args = argparse.Namespace(**vars(args))
         runtime = engine_runtime.MultiplexedRuntime(
             _native_command(args, model_root, video_format=video_format),
             relaunch_command=lambda first: _native_command(
-                args,
+                relaunch_args,
                 model_root,
                 first.max_context_tokens,
                 runtime.gpu_share,
@@ -1747,8 +1720,8 @@ def main():
         )
         runtime.on_warming = warming
         if serve_options.apple7_or_8():
-            runtime.command_after_failure = _shorter_prefill_after_display_stall(
-                args, model_root, lambda: runtime.gpu_share, video_format
+            runtime.on_ready_failure = lambda failure: (
+                _shorter_prefill_after_display_stall(relaunch_args, failure)
             )
         runtime.start()
         # Loaded here, while the engine loads: importing transformers takes

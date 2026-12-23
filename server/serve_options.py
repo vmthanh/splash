@@ -671,14 +671,17 @@ def apple7_or_8():
     if sys.platform != "darwin":
         return False
     try:
-        chip = subprocess.check_output(
-            ["/usr/sbin/sysctl", "-n", "machdep.cpu.brand_string"],
+        # Query the native CPU even when the launcher uses a translated Python.
+        family = subprocess.check_output(
+            ["/usr/bin/arch", "-arm64", "/usr/sbin/sysctl", "-n", "hw.cpufamily"],
             text=True,
             stderr=subprocess.DEVNULL,
         )
-    except (OSError, subprocess.CalledProcessError):
+        # Match runtime/AppleSevenEight.hpp (mach/machine.h). sysctl may
+        # print the unsigned 32-bit Blizzard/Avalanche family as signed.
+        return (int(family) & 0xFFFFFFFF) in (0x1B588BB3, 0xDA33D83D)
+    except (OSError, subprocess.CalledProcessError, ValueError):
         return False
-    return re.match(r"Apple M[12](?:\s|$)", chip) is not None
 
 
 @dataclass(frozen=True)
@@ -1388,7 +1391,7 @@ SERVE_OPTIONS = (
             metavar="SHARE",
             help="the Neural Engine's share of a dense model's prefill FFN, "
             "instead of the one calibration finds; 0 prefills on the GPU alone, "
-            "as --disable-ane does whatever this says)",
+            "and --disable-ane overrides this option",
         ),
         needs="dense_ffn",
         apple7_or_8_only=True,

@@ -1,4 +1,5 @@
 #include "ModelFactory.hpp"
+#include "StderrLine.hpp"
 #include "model/DraftCheckpoint.hpp"
 #include "model/ExpertStore.hpp"
 #include "model/GgufTarget.hpp"
@@ -130,6 +131,9 @@ TargetWeights loadTarget(metal::MetalBackend &backend, WeightImages &images, con
                   options.adapter ? *options.adapter : Inkling2LoopAdapter(root, layout);
               return loadInkling2LoopWeights(backend, layout, std::ref(loader), &images, &adapter);
             }
+            std::error_code error;
+            if (std::filesystem::is_regular_file(root / "lora.gguf", error))
+              logWarning("Ignoring Inkling lora.gguf on this GPU. This adapter is supported only on M1 and M2.");
           }
           return readTarget(backend, images, descriptor, layout, std::ref(loader));
         };

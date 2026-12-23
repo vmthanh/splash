@@ -10,7 +10,7 @@ packages. Two cases:
 - short: the 16 coding prompts of speed_prompts.json beside this file, one
   request at a time, then at each --concurrency above 1, each pass behind a
   tag of its own so that no prefix cache holds what a pass before it sent;
-- long: a prompt of about --long-tokens tokens, each time behind a new random
+- long: a prompt of about --long-tokens tokens, each time behind a distinct
   tag so that no cache holds it (cold), then the same request again (replay),
   which a prefix cache answers.
 
@@ -74,6 +74,29 @@ def first_model(url: str, key: str | None) -> str:
     request = urllib.request.Request(url + "/models", headers=headers(key))
     with DIRECT.open(request, timeout=10) as response:
         return json.load(response)["data"][0]["id"]
+
+
+def splash_settings(url: str, key: str | None) -> dict:
+    """Capture only the settings needed to compare Splash runs, before warmup."""
+    request = urllib.request.Request(
+        url.removesuffix("/v1") + "/status", headers=headers(key)
+    )
+    with DIRECT.open(request, timeout=10) as response:
+        status = json.load(response)
+    if not status["ready"] or status["transport"]["status_stale"]:
+        raise ValueError("Splash is not ready or its status is stale")
+    budget = status["memory_plan"]["budget"]
+    identity = status["identity"]
+    return {
+        "build_id": identity["cache"]["build_id"],
+        "target_sha256": identity["kv"]["target_model_sha256"],
+        "kv_format": identity["kv"]["format"],
+        "context_tokens": status["maximum_context_tokens"],
+        "vision": status["vision"],
+        "gpu_share": status["gpu_share"]["percent"],
+        "max_concurrent_requests": budget["maximum_batch_width"],
+        "metal_budget_bytes": budget["hard_budget_bytes"],
+    }
 
 
 def request_body(model: str, text: str, max_tokens: int, args) -> dict:
@@ -176,7 +199,12 @@ def run_case(engine: dict, case: str, jobs: list, concurrency: int, args) -> lis
     def one(job):
         index, repeat, text, max_tokens = job
         row = {"engine": engine["label"], "case": case, "concurrency": concurrency}
-        row.update(index=index, repeat=repeat, prompt_chars=len(text))
+        row.update(
+            index=index,
+            repeat=repeat,
+            prompt_chars=len(text),
+            prompt_sha256=hashlib.sha256(text.encode()).hexdigest(),
+        )
         body = request_body(engine["model"], text, max_tokens, args)
         try:
             row.update(stream(engine["url"], engine["key"], body, args.timeout))
@@ -228,7 +256,10 @@ def run_engine(engine: dict, prompts: list, args) -> list:
     if args.long_tokens:
         text = long_prompt(prompts, args.long_tokens)
         for r in range(args.long_repeats):
-            job = [(0, r, tag(secrets.token_hex(8)) + text, args.long_max_tokens)]
+            prefix = (
+                tag(args.nonce, "long", r) if args.nonce else tag(secrets.token_hex(8))
+            )
+            job = [(0, r, prefix + text, args.long_max_tokens)]
             rows += run_case(engine, "long", job, 1, args)
             rows += run_case(engine, "long replay", job, 1, args)
     return rows
@@ -419,9 +450,13 @@ def parse_args(argv=None):
         nargs="?",
         const=secrets.token_hex(4),
         metavar="SEED",
-        help="start each short prompt's tag with SEED so that a later run against "
-        "the same server finds none in its prefix cache; give every engine the same "
-        "SEED for the same text",
+        help="tag short and long prompts with SEED (random if omitted). Use the "
+        "same seed on different servers and a fresh one for each pair of runs",
+    )
+    parser.add_argument(
+        "--splash-status",
+        action="store_true",
+        help="record the live Splash server settings from /status before warmup",
     )
     parser.add_argument(
         "--timeout",
@@ -474,6 +509,28 @@ def main(argv=None) -> int:
         for key in ("machine", "settings", "prompts_sha256"):
             if len({json.dumps(run[key], sort_keys=True) for run in runs}) > 1:
                 print(f"- the runs differ in their {key}: see their JSON")
+        # Compare the actual tagged inputs, independent of client completion
+        # order. Older result files only have a hash of the source prompts.
+        inputs = [
+            sorted(
+                row["prompt_sha256"]
+                for row in run.get("requests", [])
+                if "prompt_sha256" in row
+            )
+            for run in runs
+        ]
+        if inputs and any(batch != inputs[0] for batch in inputs):
+            print(
+                "- tagged prompts differ or prompt hashes are missing. Check the seeds and request counts."
+            )
+        configurations = [
+            {"model": engine["model"], **engine.get("splash", {})}
+            for run in runs
+            for engine in run["engines"]
+        ]
+        for field in sorted({key for config in configurations for key in config}):
+            if len({config.get(field) for config in configurations}) > 1:
+                print(f"- the engines differ in {field}: see their JSON")
         for run in runs:
             settings = run["settings"]
             for note in notes(
@@ -490,6 +547,8 @@ def main(argv=None) -> int:
     print(
         run["machine"].get("hw.model"), run["machine"].get("machdep.cpu.brand_string")
     )
+    if args.nonce:
+        print(f"Prompt seed: {args.nonce}")
     rows = []
     for label, url, *rest in args.engine:
         url = url.rstrip("/")
@@ -500,6 +559,11 @@ def main(argv=None) -> int:
         except (OSError, LookupError, ValueError) as error:
             reason = f"no model from {url}/models ({error}); give one after the URL"
             stop(run, rows, args, f"{label}: {reason}")
+        if args.splash_status:
+            try:
+                engine["splash"] = splash_settings(url, engine["key"])
+            except (OSError, LookupError, TypeError, ValueError) as error:
+                stop(run, rows, args, f"{label}: cannot read Splash /status ({error})")
         print(f"{label}: {url} model {engine['model']}", flush=True)
         try:
             rows += run_engine(engine, prompts, args)
@@ -507,7 +571,13 @@ def main(argv=None) -> int:
             stop(run, rows, args, str(error))
         except KeyboardInterrupt:
             stop(run, rows, args, f"{label}: interrupted")
-        run["engines"].append({key: engine[key] for key in ("label", "url", "model")})
+        run["engines"].append(
+            {
+                key: engine[key]
+                for key in ("label", "url", "model", "splash")
+                if key in engine
+            }
+        )
         write(run, rows, args)
     print(table(run["summary"]))
     for note in notes(run["summary"], args.thinking, args.long_tokens):

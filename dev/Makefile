@@ -173,13 +173,17 @@ test: test-engine test-python
 # before downloading weights. Keep the experiment out of the server defaults.
 MAC16_CONTEXT ?= 8K
 MAC16_LABEL ?= splash
+MAC16_NONCE ?=
 .PHONY: serve-16gb bench-16gb
+serve-16gb: MODEL := $(or $(MODEL),unsloth/Qwen3.6-35B-A3B-GGUF:UD-Q2_K_XL)
+serve-16gb: override LANGUAGE_ONLY := 1
 serve-16gb:
-	./splash serve --model "$(or $(MODEL),unsloth/Qwen3.6-35B-A3B-GGUF:UD-Q2_K_XL)" \
-		--language-only --max-concurrent-requests 1 --max-context "$(MAC16_CONTEXT)"
+	./splash serve $(MODEL_ARGS) \
+		--max-concurrent-requests 1 --max-context "$(MAC16_CONTEXT)"
 
 bench-16gb: | $(BUILD)
 	$(BUILD_ID_PYTHON) dev/benchmarks/speed.py --engine "$(MAC16_LABEL)" http://127.0.0.1:8000/v1 \
+		--splash-status --nonce $(if $(MAC16_NONCE),"$(MAC16_NONCE)") \
 		--max-tokens 128 --long-tokens 2048 --long-max-tokens 128 --long-repeats 2 \
 		--out "$(BUILD)/speed-$(MAC16_LABEL)-$$(date +%Y%m%d-%H%M%S).json"
 

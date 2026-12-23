@@ -732,7 +732,7 @@ class ReleaseAppTests(unittest.TestCase):
     "~/Library/WebKit/ai.inco.splash",
   ]
 
-  caveats "Splash needs an Apple M1 or newer and macOS 26.4 or later."
+  caveats "Splash needs an Apple M3 or newer and macOS 26.4 or later."
 end
 """,
         )

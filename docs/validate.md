@@ -496,7 +496,7 @@ sends two short warm-up requests, then measures two cases:
   to at most 1,024 tokens; `--concurrency 1,4`
   also sends them four at a time;
 - `long`: a prompt of about 32K tokens (`--long-tokens`) built from the same
-  prompts, three times, each behind a new random tag so that no cache holds
+  prompts, three times, each behind a distinct tag so that no cache holds
   it, and each followed by the same request again (`long replay`), which a
   prefix cache answers.
 
@@ -515,8 +515,11 @@ rate follows the text each answer takes, so read a difference smaller than
 about two standard errors as noise. Each concurrency and pass sends the
 short prompts behind a tag of its own, so that none reads what an earlier one
 left in the server's prefix cache; a second run against the same server finds
-them there, which `--nonce SEED` avoids by starting each tag with SEED, the
-same text for every engine given the same SEED.
+them there. Use `--nonce` for a fresh seed or `--nonce SEED` for the same
+short and long tags on a different server. Each long replay keeps its cold
+prompt's tag. The JSON stores the seed and a SHA-256 hash of each tagged
+prompt. With `--splash-status`, the client checks Splash's readiness and saves
+selected settings from `/status` before warmup. See the [paired Mac example](mac-16gb.md).
 
 To compare engines, run them on one Mac, plugged in and otherwise idle, one
 engine loaded at a time, on the same model file with the same options: serve

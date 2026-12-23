@@ -42,6 +42,7 @@ class FakeServer:
 
     def __init__(self, script, status=200):
         self.script, self.status, self.bodies, self.keys = script, status, [], set()
+        self.splash_status = None
         server = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
@@ -49,6 +50,9 @@ class FakeServer:
                 pass
 
             def do_GET(self):
+                if self.path == "/status":
+                    self.reply(200, json.dumps(server.splash_status).encode())
+                    return
                 self.reply(200, json.dumps({"data": [{"id": "fake-model"}]}).encode())
 
             def do_POST(self):
@@ -426,6 +430,73 @@ class MainTests(unittest.TestCase):
         self.assertEqual(len(texts), 8)
         self.assertEqual(len(set(texts)), 8, texts)
         self.assertEqual(texts[:2], ["[1-0-0]\n\none", "[1-0-1]\n\ntwo"])
+
+    def test_paired_mac_runs_match_prompts_and_report_different_server_settings(self):
+        server = FakeServer([(0, chunk("a")), (0, USAGE)])
+        self.addCleanup(server.close)
+        status = json.loads((ROOT / "dev/tests/engine/status_golden.json").read_text())
+        status.update(ready=True, vision=False, transport={"status_stale": False})
+        server.splash_status = status
+        directory = self.directory()
+        prompts = directory / "prompts.json"
+        prompts.write_text(json.dumps({"prompts": [{"text": "one"}]}))
+
+        def run(label, seed=None):
+            out = directory / f"{label}.json"
+            argv = [
+                "--engine",
+                label,
+                server.url,
+                "--splash-status",
+                "--prompts",
+                str(prompts),
+                "--warmup",
+                "0",
+                "--long-tokens",
+                "50",
+                "--long-repeats",
+                "2",
+                "--out",
+                str(out),
+                "--nonce",
+            ]
+            if seed is not None:
+                argv.append(seed)
+            server.bodies.clear()
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(speed.main(argv), 0)
+            return out, [body["messages"][0]["content"] for body in server.bodies]
+
+        m1, original = run("m1")
+        data = json.loads(m1.read_text())
+        seed = data["settings"]["nonce"]
+        self.assertTrue(seed)
+        self.assertEqual(
+            data["engines"][0]["splash"]["target_sha256"],
+            status["identity"]["kv"]["target_model_sha256"],
+        )
+        status["maximum_context_tokens"] += 1
+        m4, paired = run("m4", seed)
+        self.assertEqual(original, paired)
+        self.assertEqual(original[1::2], original[2::2])
+        self.assertNotEqual(original[1], original[3])
+        self.assertEqual(
+            [row["prompt_sha256"] for row in data["requests"]],
+            [row["prompt_sha256"] for row in json.loads(m4.read_text())["requests"]],
+        )
+        with contextlib.redirect_stdout(io.StringIO()) as printed:
+            speed.main(["--report", str(m1), str(m4)])
+        self.assertIn("engines differ in context_tokens", printed.getvalue())
+        self.assertNotIn("tagged prompts differ", printed.getvalue())
+        other, fresh = run("fresh")
+        self.assertTrue(set(original).isdisjoint(fresh))
+        with contextlib.redirect_stdout(io.StringIO()) as printed:
+            speed.main(["--report", str(m1), str(other)])
+        self.assertIn("tagged prompts differ", printed.getvalue())
+        status["transport"]["status_stale"] = True
+        with self.assertRaisesRegex(SystemExit, "stale"):
+            run("stale")
+        self.assertFalse(server.bodies)
 
     def test_a_run_writes_its_json_and_reports_it(self):
         server = FakeServer([(0, chunk("a")), (0.01, chunk("b")), (0, USAGE)])

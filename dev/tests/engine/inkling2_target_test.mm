@@ -54,6 +54,7 @@
 #include "Inkling2Fixtures.hpp"
 #include "TestCheckpoint.hpp"
 #include "TestChecks.hpp"
+#include "TestStderr.hpp"
 #include "engine/MemoryGovernor.hpp"
 #include "engine/Types.hpp"
 #include "metal/MetalBackend.hpp"
@@ -1335,10 +1336,14 @@ void checkLoraTarget(const char *metallib) {
       require(forwardLoaded(loadedWithSidecar, 2) == noAdapter,
               "Apple9+ logits changed with lora.gguf present");
       test::writeFile(f.root / "lora.gguf", gg::Bytes{'b', 'a', 'd'});
-      auto loadedWithCorrupt = model::loadModel(backend, f.root, descriptor);
-      require(std::get<model::Inkling2LoopWeights>(loadedWithCorrupt.target).loraRank == 0 &&
-                  loadedWithCorrupt.manifestFingerprintSha256 == stockFingerprint,
-              "Apple9+ loadModel did not ignore corrupt lora.gguf");
+      const auto warning = test::capturedStderr([&] {
+        auto loadedWithCorrupt = model::loadModel(backend, f.root, descriptor);
+        require(std::get<model::Inkling2LoopWeights>(loadedWithCorrupt.target).loraRank == 0 &&
+                    loadedWithCorrupt.manifestFingerprintSha256 == stockFingerprint,
+                "Apple9+ loadModel did not ignore corrupt lora.gguf");
+      });
+      require(warning.find("Ignoring Inkling lora.gguf") != std::string::npos,
+              "Apple9+ silently ignored the Inkling adapter");
       std::filesystem::remove(f.root / "lora.gguf");
       std::cout << "Inkling LoRA: ignored on Apple9+ (upstream parity) PASS\n";
       return;

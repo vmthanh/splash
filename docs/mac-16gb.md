@@ -47,24 +47,52 @@ and enter that directory. The Homebrew release targets M3 and later.
    make serve-16gb MODEL=unsloth/Inkling-2-Mini-GGUF:UD-Q2_K_XL
    ```
 
-3. In a second terminal in the same directory, run the matching command.
-   Stop other requests while measuring. The benchmark uses port 8000.
+   For repeatable downloads, supply the same target and draft commit IDs
+   on both Macs with `make serve-16gb REVISION=TARGET_SHA DRAFT_REVISION=DRAFT_SHA`
+   (replace both placeholders). Otherwise the launcher follows the latest
+   revision on each start. Use the same model, quantization and context.
+   With Inkling, remove any optional `lora.gguf` from the comparison by using
+   a clean model directory. Only M1/M2 load that adapter.
+
+3. In another terminal on the M1 Pro, run the following from the same checkout.
+   Leave the server on port 8000 idle apart from this benchmark.
 
    ```sh
-   # MacBook Pro
    make bench-16gb MAC16_LABEL=m1pro-qwen-8k
-   # Mac mini
-   make bench-16gb MAC16_LABEL=m4-qwen-8k
    ```
 
-   Use a different label for each model and context. The [benchmark](validate.md#speed-against-other-engines)
-   warms up the server, sends 16 short coding prompts and two pairs of
-   approximately 2K-token prompts with a cached replay. Outputs are capped
-   at 128 tokens. Compare the time to first token, decode rate and cold vs
-   replay latency. Check Activity Monitor → Memory for sustained yellow or
-   red pressure and growth in swap during the run. Stop the server with Ctrl+C.
-4. Copy the two JSON files from `build/` into one directory and pass their
-   paths to `python3 dev/benchmarks/speed.py --report FILE1.json FILE2.json`.
+   Copy the value printed after **Prompt seed**. On the M4, replace
+   `SEED_FROM_M1` with that value and run the following once.
+
+   ```sh
+   make bench-16gb MAC16_LABEL=m4-qwen-8k MAC16_NONCE=SEED_FROM_M1
+   ```
+
+   Start each new pair on the M1 Pro without `MAC16_NONCE` to generate a
+   fresh seed. Reusing a seed on the same server can reuse cached prompts.
+   Keep the same power settings and use a distinct label per model and context.
+
+   The [benchmark](validate.md#speed-against-other-engines) warms up the
+   server, sends 16 short coding prompts and two pairs of approximately
+   2K-token prompts. Only the intentional replay repeats the preceding long
+   prompt. Outputs are capped at 128 tokens. Watch Activity Monitor → Memory
+   for sustained yellow or red pressure and growth in swap. Stop the server
+   with Ctrl+C after measuring.
+
+4. Copy both result files from `build/` into one directory. Substitute their
+   paths in the following command.
+
+   ```sh
+   python3 dev/benchmarks/speed.py --report FILE1.json FILE2.json
+   ```
+
+   Confirm that the tagged prompt hashes, target weights, KV format, context,
+   concurrency and GPU share agree before comparing latency and throughput.
+   The machine and automatic Metal budget may differ. Check the draft revision
+   separately because the target hash does not identify it. Inspect
+   `cached_tokens` in the JSON if first-token latency looks unusually low.
+   Compare cold and replay timings separately. Run three pairs and compare
+   the median of each Mac's three results to reduce run-to-run noise.
 
 ## Tune one setting per run
 
@@ -85,7 +113,4 @@ automatic expert streaming and DFlash2. Normal server defaults are unchanged.
 - If 8K is stable, try `make serve-16gb MAC16_CONTEXT=16K` before using a
   coding agent with a long system prompt. Repeat the same benchmark. A larger
   context can reduce the memory left for experts. See [memory planning](server.md#memory-and-context).
-- Compare with the same model, draft revisions and power settings. For a
-  fair comparison of repeated runs, restart the server each time and avoid
-  reusing prompts before the benchmark. The short runs test speed. Run your
-  own coding task and its tests separately to evaluate answer quality.
+- Run your own coding task and its tests separately to evaluate answer quality.

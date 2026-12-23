@@ -683,32 +683,17 @@ class MultiplexedRuntime:
         # thread, without locks; it must not block. A relaunched engine's
         # warm-up is a recovery, which status reports.
         self.on_warming: Callable[[wire.WarmingEvent], None] | None = None
-        # Called with the failure of an engine that reached Ready and the
-        # first engine's ReadyEvent, under the state lock and before any
-        # restart can begin; returns what gives the command of every next
-        # engine as it launches, or None to keep the current one. It must not
-        # block or re-enter the runtime.
-        self.command_after_failure: (
-            Callable[
-                [EngineRuntimeError, wire.ReadyEvent | None],
-                Callable[[], Sequence[str]] | None,
-            ]
-            | None
-        ) = None
-        self._replaced_command: Callable[[], Sequence[str]] | None = None
+        # Adjust relaunch settings under the state lock before the next launch.
+        # The callback must not block or re-enter the runtime.
+        self.on_ready_failure: Callable[[EngineRuntimeError], None] | None = None
 
         if eager_start:
             self._ensure_process()
 
     def _launch_command(self) -> tuple[str, ...] | None:
-        """The command of the engine to start: the failure policy's once it
-        replaced it, else a relaunch's once an engine was Ready; None without
-        a command, which a process factory stands in for."""
+        """Build every restart from the first Ready event and current settings."""
         with self._state_lock:
             first = self._first_ready
-            replaced = self._replaced_command
-        if replaced is not None:
-            return tuple(replaced())
         if self._command is None or first is None or self._relaunch_command is None:
             return self._command
         return tuple(self._relaunch_command(first))
@@ -1861,17 +1846,6 @@ class MultiplexedRuntime:
         if finish:
             finish()
 
-    def _replace_command_after(self, failure: EngineRuntimeError) -> None:
-        policy = self.command_after_failure
-        if policy is None:
-            return
-        try:
-            command = policy(failure, self._first_ready)
-        except Exception:
-            return
-        if command:
-            self._replaced_command = command
-
     def _begin_generation_failure(
         self, generation: int, error: EngineRuntimeError
     ) -> Callable[[], None] | None:
@@ -1891,8 +1865,13 @@ class MultiplexedRuntime:
             )
             self._ready_message = None
             self._ready_at = None
-            if served_seconds is not None and self._command is not None:
-                self._replace_command_after(failure)
+            policy_error = None
+            if served_seconds is not None and self.on_ready_failure is not None:
+                try:
+                    self.on_ready_failure(failure)
+                except Exception as exc:
+                    # Finish handling the original failure even if tuning failed.
+                    policy_error = type(exc).__name__
             attempt = self._startup_attempt
             process = self._process
             relay = self._stderr_relay
@@ -1926,6 +1905,11 @@ class MultiplexedRuntime:
                 # on, the failure's report among them, while the failure
                 # itself reaches the listener and the calls at once.
                 diagnostics.hold_behind_engine(relay)
+            if policy_error:
+                diagnostics.print_status(
+                    f"Warning · Could not adjust engine restart settings ({policy_error})",
+                    error=True,
+                )
             # A failed engine is asked to stop at once, and killed if it still
             # runs past the stop grace.
             if process is not None and process.poll() is None:

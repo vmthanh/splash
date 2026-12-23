@@ -1886,7 +1886,7 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(healthy.result(1.0).completion_tokens, 3)
         self.assertTrue(runtime.ready)
 
-    def test_failure_policy_sets_the_next_engine_command(self):
+    def test_failure_policy_preserves_the_relaunch_command_and_reports_errors(self):
         launched = []
         factory = FakeFactory()
         runtime = None
@@ -1896,20 +1896,34 @@ class RuntimeTests(unittest.TestCase):
             return factory()
 
         runtime = engine_runtime.MultiplexedRuntime(
-            ("native", "serve"), process_factory=launch, eager_start=False
+            ("native", "serve"),
+            process_factory=launch,
+            eager_start=False,
+            relaunch_command=lambda first: (
+                "native",
+                "serve",
+                "--launch",
+                str(len(launched)),
+                "--bound",
+                str(bound),
+            ),
         )
         self.addCleanup(runtime.close)
         failures = []
 
-        def policy(failure, first_ready):
-            self.assertIsNotNone(first_ready)
+        bound = 2000
+        notice = self.enterContext(
+            mock.patch.object(engine_runtime.diagnostics, "print_status")
+        )
+
+        def policy(failure):
+            nonlocal bound
             failures.append(str(failure))
             if len(failures) == 2:
                 raise RuntimeError("policy bug")
-            # Called at each launch, so that it takes what changed since.
-            return lambda: ("native", "serve", "--launch", str(len(launched)))
+            bound //= 2
 
-        runtime.command_after_failure = policy
+        runtime.on_ready_failure = policy
         for token in (130, 140, 150):
             self.assertTrue(runtime.wait_ready(1))
             call = runtime.submit(request(token))
@@ -1930,13 +1944,13 @@ class RuntimeTests(unittest.TestCase):
                 call.result(1.0)
         self.assertEqual(len(failures), 2)
         self.assertIn("Impacting Interactivity", failures[0])
-        # The first failure set the command; the policy's exception kept it.
+        self.assertIn("RuntimeError", str(notice.call_args_list))
         self.assertEqual(
             launched,
             [
                 ("native", "serve"),
-                ("native", "serve", "--launch", "1"),
-                ("native", "serve", "--launch", "2"),
+                ("native", "serve", "--launch", "1", "--bound", "1000"),
+                ("native", "serve", "--launch", "2", "--bound", "1000"),
             ],
         )
 

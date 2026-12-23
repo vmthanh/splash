@@ -414,6 +414,31 @@ def native_command_lines():
             yield name.strip(), options.split(), arguments.split()
 
 
+class HostFamilyTests(unittest.TestCase):
+    def test_native_cpu_family_including_signed_sysctl_output(self):
+        detect = serve_options.apple7_or_8
+        self.addCleanup(detect.cache_clear)
+        with (
+            mock.patch.object(sys, "platform", "darwin"),
+            mock.patch.object(subprocess, "check_output") as read,
+        ):
+            for family, expected in [
+                (0x1B588BB3, True),
+                (0xDA33D83D, True),
+                (0xDA33D83D - 2**32, True),
+                (0x8765EDEA, False),
+                ("unknown", False),
+            ]:
+                detect.cache_clear()
+                read.return_value = str(family) + "\n"
+                self.assertEqual(detect(), expected)
+                self.assertIn("-arm64", read.call_args.args[0])
+                self.assertEqual(read.call_args.args[0][-1], "hw.cpufamily")
+            detect.cache_clear()
+            read.side_effect = OSError()
+            self.assertFalse(detect())
+
+
 class ServeOptionsTests(unittest.TestCase):
     def setUp(self):
         self.enterContext(
@@ -876,78 +901,35 @@ class ServeOptionsTests(unittest.TestCase):
         package = api.ROOT / "install/models/community/custom-splash"
         required = [str(package), "--model", "community/custom-splash"]
 
-        def stall_policy(argv):
-            parsed = api.parse_args(argv)
-            return api._shorter_prefill_after_display_stall(parsed, parsed.model_root)
-
-        stall = api.engine_runtime.EngineUnhealthy(
-            "Metal backend is unhealthy: Metal command 117 failed (sparse event 0): "
-            "Impacting Interactivity "
-            "(0000000e:kIOGPUCommandBufferCallbackErrorImpactingInteractivity)"
-        )
-
-        def bounds(policy, aborts):
-            """(scope, bound) of each relaunch, None where the policy gives up."""
-            seen = []
-            for _ in range(aborts):
-                relaunch = policy(stall)
-                if relaunch is None:
-                    seen.append(None)
-                    continue
-                command = relaunch()
-                scope = (
-                    command[command.index("--prefill-bound-scope") + 1]
-                    if "--prefill-bound-scope" in command
-                    else "buffer"
-                )
-                bound = (
-                    command[command.index("--prefill-bound-ms") + 1]
-                    if "--prefill-bound-ms" in command
-                    else "2000"
-                )
-                seen.append((scope, bound))
-            return seen
-
+        stall = api.engine_runtime.EngineUnhealthy("ImpactingInteractivity")
+        video = mock.Mock(max_pixel_bytes=123456)
         with mock.patch.object(api, "print_status") as status:
-            policy = stall_policy(required)
-            self.assertIsNone(policy(api.engine_runtime.EngineUnhealthy("GPU is gone")))
-            self.assertEqual(
-                bounds(policy, 5),
-                [
-                    ("command", "2000"),
-                    ("command", "1000"),
-                    ("command", "500"),
-                    None,
-                    None,
-                ],
-            )
+            args = api.parse_args(required)
+            api._shorter_prefill_after_display_stall(args, RuntimeError("GPU is gone"))
+            self.assertIsNone(args.prefill_bound_scope)
+            for bound, share in [(2000, 75), (1000, 50), (500, 50), (500, 50)]:
+                api._shorter_prefill_after_display_stall(args, stall)
+                command = api._native_command(args, package, 8192, share, video)
+                for flag, value in [
+                    ("--relaunch-context", "8192"),
+                    ("--gpu-share", str(share)),
+                    ("--max-video-bytes", "123456"),
+                    ("--prefill-bound-scope", "command"),
+                ]:
+                    self.assertEqual(command[command.index(flag) + 1], value)
+                if bound == 2000:
+                    self.assertNotIn("--prefill-bound-ms", command)
+                else:
+                    self.assertEqual(
+                        command[command.index("--prefill-bound-ms") + 1], str(bound)
+                    )
             self.assertEqual(status.call_count, 3)
-            # Whole commands from the start: the first abort halves already.
-            command_policy = stall_policy(
-                [*required, "--prefill-bound-scope", "command"]
-            )
-            self.assertEqual(
-                bounds(command_policy, 3),
-                [("command", "1000"), ("command", "500"), None],
-            )
-            full = stall_policy([*required, "--prefill-mode", "full"])
-            self.assertIsNone(full(stall))
-            # An engine started later takes the GPU share set by then.
-            share = 75
-            parsed = api.parse_args(required)
-            relaunch = api._shorter_prefill_after_display_stall(
-                parsed, parsed.model_root, lambda: share
-            )(stall)
-            for share in (75, 50):
-                command = relaunch()
-                self.assertEqual(command[command.index("--gpu-share") + 1], str(share))
-            # A family that takes video keeps its video bytes in the next engine.
-            video = mock.Mock(max_pixel_bytes=123456)
-            command = api._shorter_prefill_after_display_stall(
-                parsed, parsed.model_root, video_format=video
-            )(stall)()
-            self.assertEqual(command[command.index("--max-video-bytes") + 1], "123456")
-            self.assertNotIn("--max-video-bytes", relaunch())
+            args = api.parse_args([*required, "--prefill-bound-scope", "command"])
+            api._shorter_prefill_after_display_stall(args, stall)
+            self.assertEqual(args.prefill_bound_ms, 1000)
+            args = api.parse_args([*required, "--prefill-mode", "full"])
+            api._shorter_prefill_after_display_stall(args, stall)
+            self.assertIsNone(args.prefill_bound_scope)
 
     def test_a_relaunch_starts_with_the_gpu_share_set_last(self):
         """A relaunch after POST /v1/gpu-share starts with the share it
