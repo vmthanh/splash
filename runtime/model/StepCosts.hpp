@@ -383,7 +383,7 @@ public:
   // The lines of a runtime of `lanes` lanes, each lane count's over
   // `classes`, the fewest rows of each class of a decode step's kernels
   // (ops::ExecutionPlans::decodeRowClasses), the same at every lane count,
-  // up to the store's fewest whole rounds (ExpertStore::cycleRows) that hold
+  // up to the store's fewest whole rounds (ExpertStreaming::cycleRows) that hold
   // an anchor a lane and a draft's block, which bound every step the line
   // chooses (Runtime::Impl::chooseStep): at eight lanes of Qwen3.6-35B-A3B
   // on a 10-core M4, a step past a round, which loads its experts in two,

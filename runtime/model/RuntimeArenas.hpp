@@ -39,15 +39,6 @@ inline constexpr uint32_t kDraftRows = ExecutionLimits::draftQueryRows;
 inline constexpr uint32_t kSamplingUniformCount = SPLASH_SAMPLING_UNIFORMS;
 inline constexpr uint32_t kDraftProposalTokens = ExecutionLimits::draftProposalTokens;
 inline constexpr uint32_t kPrefillRows = ExecutionLimits::prefillTokenBudget;
-// A prefill group (QwenTarget::addPrefill): a command of up to this many
-// chunks of kPrefillRows rows, run layer by layer, so that a target whose
-// experts stream reads each layer's once for all of them, and one whose K/V
-// spills reads each attention layer's spilled history once
-// (model::SpilledKvReads). A group holds the tensors its chunks carry from
-// layer to layer once per chunk (prefillGroupTensor), and requests that
-// arrive while it runs wait for the whole command: four chunks read a layer
-// once per 8192 rows and keep both bounded.
-inline constexpr uint32_t kPrefillGroupChunks = 4;
 inline constexpr uint32_t kTileRows = kv::kPageTokens;
 inline constexpr uint32_t kDraftCacheStride = ExecutionLimits::draftContextTokens;
 inline constexpr uint32_t kMaximumPageTableEntries =
@@ -61,7 +52,8 @@ struct RuntimeGeometry final {
   // stream (RuntimeContext); none for K/V that stays in memory.
   std::optional<SparseKvShape> spilledKv;
   // The chunks of a prefill command: a group's for a target whose experts
-  // stream or whose K/V spills; two halves of kPrefillRows for a dense
+  // stream (StreamedParts::groupChunks) or whose K/V spills
+  // (kPrefillGroupChunks); two halves of kPrefillRows for a dense
   // target, whose Neural Engine split pipelines a command's two steps
   // (ops::AneFfn::firstStepRows); otherwise one. And the rows each chunk's
   // views of the group's tensors begin after the one before's: a group's
@@ -137,7 +129,7 @@ struct RuntimeGeometry final {
     // the plan from the files and the model as it loaded decide it alike.
     if (parts.experts) result.target.moeInt8Experts = false;
     if (parts.experts || parts.kv) {
-      result.prefillChunks = kPrefillGroupChunks;
+      result.prefillChunks = parts.kv ? kPrefillGroupChunks : parts.groupChunks;
     } else if (result.target.ffnKind != QwenFfnKind::SparseMoe) {
       result.prefillChunks = 2;
       result.prefillChunkRows = kPrefillRows / 2;

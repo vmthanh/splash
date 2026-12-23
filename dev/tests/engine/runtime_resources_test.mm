@@ -308,6 +308,21 @@ StreamedStart requireAToolsStoresAreTheStarts(const RuntimeResourcesConfig &conf
   return start;
 }
 
+// The arenas a start of `config` plans where its routed experts stream and its
+// prefill groups are of `chunks` chunks.
+uint64_t streamedArenaBytes(const RuntimeResourcesConfig &config, uint32_t chunks) {
+  metal::MetalBackend backend(config.metallibPath.string());
+  const ops::ExecutionPlans operators(backend.capabilities(),
+                                      config.int8Activations.value_or(config.model.activations()));
+  const model::QwenTargetGeometry target =
+      model::plannedTargetGeometry(backend, config.modelRoot, config.model, 0,
+                                   std::make_shared<model::SsdReaders>(model::kSsdReaders), config.weights);
+  const model::ModelMemoryPlan plan = model::plannedRuntimeMemory(
+      config.model, target, operators, config.kvFormat, config.stateFormat, {.experts = true, .groupChunks = chunks},
+      config.lanes, model::ModelMemoryPlan::plannedWithShardedSelection(0));
+  return plan.sharedPrefillPlannedAllocatedBytes + plan.sharedDecodePlannedAllocatedBytes;
+}
+
 // The MoE model's routed experts load whole under a roomy budget and stream
 // under budgets a byte short of every expert beside the floors and the KV
 // kept resident, and short of that by the arenas too; Flash-Next's table
@@ -316,13 +331,25 @@ StreamedStart requireAToolsStoresAreTheStarts(const RuntimeResourcesConfig &conf
 // tool that plans its stores loads what the start does, at serve's default,
 // auto, for each part, and off.
 void testAToolsStoresAreTheStarts(RuntimeResourcesConfig moe, const char *metallibPath) {
-  const StreamedStart whole = requireAToolsStoresAreTheStarts(moe, "no limit");
-  require(!whole.experts, "the MoE model's experts did not load whole under a roomy budget");
-  const uint64_t holdsEvery = whole.minimumRequired + residentAllowanceBytes(moe);
-  for (const uint64_t limit : {holdsEvery - 1, holdsEvery - whole.arenaBytes - 1}) {
-    moe.maximumMemoryBytes = limit;
-    require(requireAToolsStoresAreTheStarts(moe, std::to_string(limit) + " bytes").experts.has_value(),
-            "the MoE model's experts did not stream under a budget short of them");
+  // One lane's start plans the store and arenas it loads too, the arenas those
+  // of its own prefill groups (model::ExpertStreaming::of).
+  for (const uint32_t lanes : {moe.lanes, 1u}) {
+    RuntimeResourcesConfig config = moe;
+    config.lanes = lanes;
+    const std::string held = " of " + std::to_string(lanes) + " lanes";
+    const StreamedStart whole = requireAToolsStoresAreTheStarts(config, "no limit" + held);
+    require(!whole.experts, "the MoE model's experts did not load whole under a roomy budget" + held);
+    const uint64_t several = streamedArenaBytes(config, model::kPrefillGroupChunks);
+    const uint64_t groups = metal::hostUsesApple7Or8() && lanes == 1 ? streamedArenaBytes(config, 1) : several;
+    const uint64_t holdsEvery = whole.minimumRequired + residentAllowanceBytes(config);
+    for (const uint64_t limit : {holdsEvery - 1, holdsEvery - whole.arenaBytes - 1}) {
+      config.maximumMemoryBytes = limit;
+      const StreamedStart start = requireAToolsStoresAreTheStarts(config, std::to_string(limit) + " bytes" + held);
+      require(start.experts.has_value(), "the MoE model's experts did not stream under a budget short of them" + held);
+      require(start.arenaBytes == groups, "a start" + held + " streams its experts with arenas of " +
+                                              std::to_string(start.arenaBytes) + " bytes, where its groups take " +
+                                              std::to_string(groups) + " and four chunks' " + std::to_string(several));
+    }
   }
   const test::TemporaryDirectory root("splash-tool-table");
   RuntimeResourcesConfig flash = flashNextConfig(metallibPath, root.path(), 491'520);

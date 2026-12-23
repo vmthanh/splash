@@ -1034,6 +1034,41 @@ void checkSpilledKvGeometry() {
     }, "invalid model runtime geometry", "the K/V of a target without a block index was let spill");
 }
 
+// Only a start of one lane on Apple7/8 stages one lane's rows, runs its
+// prefill commands a chunk at a time and reads more than one expert ahead of
+// a decode step; every other start streams as ExpertStreaming's defaults. The
+// groups follow it (StreamedParts::groupChunks) and hold less, but those of
+// K/V that spills, which are read for their history too.
+void checkExpertStreaming() {
+  using model::ExpertStreaming;
+  constexpr ExpertStreaming usual;
+  for (const uint32_t lanes : {1u, 2u, 4u, 24u})
+    require(ExpertStreaming::of(false, lanes) == usual && (lanes == 1 || ExpertStreaming::of(true, lanes) == usual),
+            "a start of several lanes, or not on Apple7/8, does not stream as the default");
+  const ExpertStreaming one = ExpertStreaming::of(true, 1);
+  require(one.cycleRows == model::kDecodeRows && one.prefillChunks == 1 && one.decodeAhead > usual.decodeAhead,
+          "an Apple7/8 start of one lane does not stream as one lane's");
+
+  const auto moe = loadedModel<model::Qwen3_6MoeWeights>();
+  const auto geometry = [&](const model::LoadedModel &loaded, model::StreamedParts parts) {
+    return model::RuntimeGeometry::from(loaded, kv::Format::Int8, ops::GdnStateFormat::Float32, parts, 1);
+  };
+  const auto grouped = geometry(moe, {.experts = true});
+  const auto alone = geometry(moe, {.experts = true, .groupChunks = one.prefillChunks});
+  require(grouped.prefillChunks == model::kPrefillGroupChunks && alone.prefillChunks == 1 && alone.streamedExperts,
+          "a prefill group's chunks do not follow how the experts stream");
+  DeviceCapabilities device;
+  device.appleGpuFamily = 7;
+  device.gpuCoreCount = 14;
+  device.memoryBytesPerSecond = kBytesPerSecondPerCore * device.gpuCoreCount;
+  const ops::ExecutionPlans plans(device, ops::Int8Activations::Off);
+  require(model::prefillArenaLayout(alone, plans).bytes < model::prefillArenaLayout(grouped, plans).bytes,
+          "a group of one chunk holds no less than one of four");
+  const auto flash = loadedModel<model::Qwen4ExpWeights>();
+  require(geometry(flash, {.experts = true, .kv = true, .groupChunks = 1}).prefillChunks == model::kPrefillGroupChunks,
+          "the prefill groups of K/V that spills follow how the experts stream");
+}
+
 // A target without GDN layers (model::GdnStateLayout without layers) has no
 // GDN scratch: its arenas leave out exactly the GDN layers' step tensors and
 // a prefill group's scratch cell, whose cell holds nothing, and size every
@@ -1449,6 +1484,7 @@ int main() {
     checkYarnGeometry();
     checkIndexTables();
     checkSpilledKvGeometry();
+    checkExpertStreaming();
     checkArenasWithoutGdnLayers();
     checkDenseHalves();
     checkPrefillInt8Scratch();

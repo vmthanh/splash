@@ -884,7 +884,8 @@ RuntimeResources::create(const RuntimeResourcesConfig &config,
   // the ledger grows into: the engine's plan holds them all the same
   // (ModelMemoryFootprint::hostHeldBackBytes).
   uint64_t hostHeldBackBytes = 0;
-  // The pages of a prefill group's rows (model::kPrefillGroupChunks chunks).
+  // The pages of a prefill group's rows at most (model::kPrefillGroupChunks
+  // chunks).
   constexpr uint32_t groupPages =
       model::kPrefillGroupChunks * model::ExecutionLimits::prefillTokenBudget / kv::kPageTokens;
   // The plan with the parts set as `experts` and `table`, `stagingBytes` set
@@ -951,6 +952,8 @@ RuntimeResources::create(const RuntimeResourcesConfig &config,
   // The arenas by what streams of the model, from the geometry its target's
   // files give: whatever streams, its projections are those of its formats.
   const bool sharded = model::ModelMemoryPlan::plannedWithShardedSelection(requestedContextTokens);
+  // How the experts stream, which their store and the arenas both follow.
+  const model::ExpertStreaming streaming = model::ExpertStreaming::of(device.isApple7Or8(), config.lanes);
   const auto planArenas = [&](const model::QwenTargetGeometry &target) {
     try {
       const auto arenas = [&](model::StreamedParts parts) {
@@ -961,7 +964,9 @@ RuntimeResources::create(const RuntimeResourcesConfig &config,
       for (const bool table : {false, true}) {
         const uint64_t tableRowBytes = table ? streamable.tableRowBytes : 0;
         for (const bool experts : {false, true}) {
-          model::StreamedParts parts{.experts = experts && streamable.expertBytes, .tableRowBytes = tableRowBytes};
+          model::StreamedParts parts{.experts = experts && streamable.expertBytes,
+                                     .tableRowBytes = tableRowBytes,
+                                     .groupChunks = streaming.prefillChunks};
           arenaBytes[experts][table] = arenas(parts);
           parts.kv = true;
           if (kvMaySpill) spillArenaBytes[experts][table] = arenas(parts);
@@ -984,6 +989,7 @@ RuntimeResources::create(const RuntimeResourcesConfig &config,
                                    .expertFloorShare = plan.expertFloorShare,
                                    .readers = readers,
                                    .weights = config.weights,
+                                   .expertStreaming = streaming,
                                    .adapter = streamable.adapter};
   };
   model::ModelLoadOptions loadOptions;
@@ -995,7 +1001,7 @@ RuntimeResources::create(const RuntimeResourcesConfig &config,
     streamable = model::streamableWeights(config.modelRoot, config.model,
                                           {.streamExperts = true,
                                            .streamTable = config.pleMemory.mode != StreamedSetting::Mode::Off,
-                                           .weights = config.weights}, device.isApple7Or8());
+                                           .weights = config.weights}, device.isApple7Or8(), streaming);
     if (!streamable.tableRefusal.empty()) {
       if (config.pleMemory.mode == StreamedSetting::Mode::Size)
         throw RuntimeResourcesError(RuntimeResourceStage::Configuration,

@@ -62,7 +62,8 @@ struct StreamedMemoryInputs final {
   // A cached state's bytes in memory (model::CompositeStateLayout::
   // cachedBytes), which the room for cached states is counted in.
   uint64_t cachedStateBytes = 0;
-  // The pages of a prefill group's rows (model::kPrefillGroupChunks chunks).
+  // The pages of a prefill group's rows at most (model::kPrefillGroupChunks
+  // chunks).
   uint32_t groupPages = 0;
   // The runtime's lanes, whose floors the hot block cache holds at most and
   // whose states the SSD cache's room holds beside active KV.

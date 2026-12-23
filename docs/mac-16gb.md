@@ -98,8 +98,12 @@ and enter that directory. The Homebrew release targets M3 and later.
 
 The preset uses text only, one concurrent request and 8K context. This
 leaves room for more experts on the GPU and limits state for competing
-requests. It keeps the default int8 KV cache, automatic memory budget,
-automatic expert streaming and DFlash2. Normal server defaults are unchanged.
+requests. On M1 and M2, one concurrent request also streams experts with
+smaller buffers and a deeper read-ahead
+([streamed experts](server.md#streamed-experts)), which decodes faster and
+answers long prompts later: 1-2 s at 6.2K tokens on an M1 Pro. The preset
+keeps the default int8 KV cache, automatic memory budget, automatic expert
+streaming and DFlash2. Normal server defaults are unchanged.
 
 - If memory pressure grows, try `make serve-16gb MAC16_CONTEXT=4K`. If other
   apps must stay open, try the following lower Metal budget. It can slow

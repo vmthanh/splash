@@ -898,7 +898,8 @@ off` loads every expert, as a SIZE that holds them all does.
 - A load of a cycle's rows keeps the GPU awake through its host step
   ([Host steps](internals.md#host-steps)), so the work after a load starts at once and at
   full clocks rather than after the GPU's wake-up.
-- A prefill command runs a group of up to four chunks of 2048 rows layer by
+- A prefill command runs a group of up to four chunks of 2048 rows (one chunk
+  on M1 and M2 with one concurrent request, below) layer by
   layer, so each layer's experts are read once for all of them, a prompt's
   with images too. Since every command reads nearly all of each layer's
   experts however few its rows, short prompts ready together share one
@@ -910,6 +911,17 @@ off` loads every expert, as a SIZE that holds them all does.
   request waits for one pass at most, one of several for the command's last. A pass reads its own
   layers' experts, so passes add no reads; a command that starts again reads
   its passes' layers again ([Admission and eviction](internals.md#admission-and-eviction)).
+- On M1 and M2 with one concurrent request (`--max-concurrent-requests 1`),
+  experts stream with smaller buffers and a deeper read-ahead
+  (`model::ExpertStreaming`): a round stages 16 rows, a request's largest
+  decode step, a prefill command runs one chunk of 2048 rows unless KV can
+  spill to the SSD cache, and a decode step reads up to eight likely experts
+  of the next block ahead instead of one. The memory the buffers leave holds
+  more experts. On a 16 GB M1 Pro (14 GPU cores), Qwen3.6-35B-A3B UD-Q2_K_XL
+  under `--max-memory 9G` decoded short prompts at 49-53 tok/s, against 37
+  with the settings of other starts; a 6.2K-token prompt took 14.3-14.8 s to
+  its first token instead of 12.6-13.2, as each of its chunks reads the
+  layers' experts again.
 - A load checks its files unchanged after it read them. A read is tried once
   more when it fails. A load that fails (a routed expert cannot be read, or
   a file was written) fails its command, and every later load fails too.

@@ -6,7 +6,8 @@
 // the staging needs, and read ahead the next round's experts or the next
 // block's a long chunk routes or a load of a decode cycle's rows at most
 // predicts, a decode step's from its lanes' rows, also where they hold fewer
-// rows than the step; a decode step's
+// rows than the step, and so with one lane's rounds and deeper read-ahead
+// (ExpertStreaming::of); a decode step's
 // experts outlive long chunks of other blocks; the union of a block's steps
 // loads at once, the steps sharing their expert passes' scratch as a prefill
 // group's chunks do; a size of one block holds every expert, through a release
@@ -115,6 +116,7 @@ using splash::metal::MetalBuffer;
 using splash::model::ExpertStore;
 using splash::model::ExpertStoreOptions;
 using splash::model::ExpertStoreStats;
+using splash::model::ExpertStreaming;
 using splash::model::StreamedBlocks;
 using splash::ops::BlockExpertProjection;
 using splash::ops::BlockMoeWeights;
@@ -356,9 +358,16 @@ const std::shared_ptr<splash::model::SsdReaders> &readers() {
 
 // The options of a store of `blocks` whose chunks hold `arena` bytes of slots
 // (ExpertStoreOptions::memoryBytes: the slots, its staging and tables).
-ExpertStoreOptions storeOptions(uint64_t arena, const StreamedBlocks &blocks, const MoeShape &shape) {
-  return {.memoryBytes = arena + ExpertStore::fixedBytes(blocks, shape), .readers = readers()};
+ExpertStoreOptions storeOptions(uint64_t arena, const StreamedBlocks &blocks, const MoeShape &shape,
+                                const ExpertStreaming &streaming = {}) {
+  return {.memoryBytes = arena + ExpertStore::fixedBytes(blocks, shape, streaming),
+          .readers = readers(),
+          .streaming = streaming};
 }
+
+// An Apple7/8 start of one lane's: rounds of one lane's rows, and more of the
+// next block's experts read ahead.
+constexpr ExpertStreaming kOneLane = ExpertStreaming::of(true, 1);
 
 // At the 35B shape each 40-block table occupies 40 KiB before Metal
 // rounds it. MLX's source table also crosses a host page.
@@ -369,11 +378,17 @@ void checkStoreAllocation(MetalBackend &backend, const std::filesystem::path &di
     const Model m = makeModel(backend, shape, format, true, rng);
     ExpertFile file(m, directory / "allocation.bin", mlx);
     file.blocks.blocks.resize(40, file.blocks.blocks.front());
-    const uint64_t bytes = ExpertStore::minimumBytes(file.blocks, shape);
-    const uint64_t before = backend.memoryStats().allocatedBytes;
-    ExpertStore store(backend, file.blocks, shape, {.memoryBytes = bytes, .readers = readers()});
-    require(store.stats().liveBytes == bytes && backend.memoryStats().allocatedBytes - before == bytes,
-            "the minimum expert store must match the bytes Metal allocates");
+    for (const ExpertStreaming &streaming : {ExpertStreaming{}, kOneLane}) {
+      const uint64_t bytes = ExpertStore::minimumBytes(file.blocks, shape, streaming);
+      const uint64_t before = backend.memoryStats().allocatedBytes;
+      ExpertStore store(backend, file.blocks, shape,
+                        {.memoryBytes = bytes, .readers = readers(), .streaming = streaming});
+      require(store.stats().liveBytes == bytes && backend.memoryStats().allocatedBytes - before == bytes,
+              "the minimum expert store must match the bytes Metal allocates");
+      require(store.streaming().cycleRows == streaming.cycleRows, "a store does not stream as it was asked to");
+    }
+    require(ExpertStore::fixedBytes(file.blocks, shape, kOneLane) < ExpertStore::fixedBytes(file.blocks, shape),
+            "a store of one lane's rounds stages no less than one of two lanes'");
   }
 }
 
@@ -423,14 +438,14 @@ bool longChunk(const MoeShape &shape, uint32_t rows) {
   return uint64_t{rows} * shape.expertsPerToken >= 3ULL * shape.experts;
 }
 
-// The host steps of a load of `rows` rows, a round each: the staging places
+// The host steps of a load of `rows` rows on a store of `cycleRows`-row
+// rounds (ExpertStreaming::cycleRows), a round each: the staging places
 // the experts of a block a decode cycle's rows may route, and at least two; a
 // load of at most a cycle's rows, which they hold, stages them all in one
 // round, any other load half of them a round. A long chunk's load whose next
 // block streams (`nextStreams`) reads it ahead in one step more.
-uint32_t loadSteps(const MoeShape &shape, uint32_t rows, bool nextStreams) {
-  // The store's (ExpertStore.cpp's kCycleRows), fewer than four 16-row lanes'.
-  constexpr uint32_t cycleRows = 32;
+uint32_t loadSteps(const MoeShape &shape, uint32_t rows, bool nextStreams,
+                   uint32_t cycleRows = ExpertStreaming{}.cycleRows) {
   const uint64_t places =
       std::max<uint64_t>(2, std::min<uint64_t>(shape.experts, uint64_t{cycleRows} * shape.expertsPerToken));
   const uint64_t routable = std::min<uint64_t>(shape.experts, uint64_t{rows} * shape.expertsPerToken);
@@ -527,16 +542,17 @@ int streamedExperts(MetalBackend &backend, const MoeShape &shape, const std::fil
                         {IQ2S, false}, {IQ3S, false}, {IQ3XXS, false}, {Q4K, false}, {Q80, false}, {IQ4NL, false},
                         {MXFP4, false}, {Q20, false}, {GGUF_FMT_AF4G32, true}, {GGUF_FMT_AF4G64, true},
                         {GGUF_FMT_AF3G64, true}, {GGUF_FMT_AF2G64, true}, {GGUF_FMT_AF8G32, true}, {MXFP4, true},
-                        {MXFP8, true}}) {
+                        {MXFP8, true}},
+                    const ExpertStreaming &streaming = {}) {
   std::mt19937 rng(211);
   int failures = 0;
-  uint64_t decodePrefetched = 0;
+  uint64_t decodePrefetched = 0, mostPredicted = 0;
   for (const auto [f, mlx] : formatList) {
     const Model m = makeModel(backend, shape, f, true, rng);
     const std::string formats = formatNames(m) + (mlx ? " (MLX)" : "");
     ExpertFile file(m, directory / "experts.bin", mlx);
     const uint64_t slots = shape.experts + 3;
-    ExpertStoreOptions options = storeOptions(arenaBytes(m, slots) + kSpareBytes, file.blocks, shape);
+    ExpertStoreOptions options = storeOptions(arenaBytes(m, slots) + kSpareBytes, file.blocks, shape, streaming);
     options.fileCache = mlx;
     ExpertStore store(backend, file.blocks, shape, options);
     growToCap(store);
@@ -552,7 +568,7 @@ int streamedExperts(MetalBackend &backend, const MoeShape &shape, const std::fil
     // steps of at most a cycle's rows (9 and 27) predict it. A decode step's
     // blocks read the same rows, so the first block (the first layer)
     // predicts the second's routes exactly (both have the same router) and
-    // reads one missing expert ahead. The streamed experts run the steps as the device's
+    // reads as many missing experts ahead as `streaming` says. The streamed experts run the steps as the device's
     // plans do (streamedStep), the resident ones on the staged tile where its
     // bits are theirs (residentStep).
     const StepPlan plans[] = {decodeStep(backend, shape, 1), decodeStep(backend, shape, 4), prefillStep(backend, shape, 27),
@@ -562,7 +578,7 @@ int streamedExperts(MetalBackend &backend, const MoeShape &shape, const std::fil
     std::array<uint64_t, 2> rounds{};
     for (const StepPlan &step : plans)
       for (uint32_t block = 0; block < 2; ++block, ++index) {
-        rounds[step.lanes ? 1 : 0] += loadSteps(shape, step.plan.rows(), block == 0);
+        rounds[step.lanes ? 1 : 0] += loadSteps(shape, step.plan.rows(), block == 0, streaming.cycleRows);
         const bool prefill = !step.lanes;
         const uint64_t beforePrefetch = store.stats().uses[1].prefetched;
         if (block == 0 || prefill) freshRows(backend, b, shape, rng);
@@ -573,10 +589,15 @@ int streamedExperts(MetalBackend &backend, const MoeShape &shape, const std::fil
             runWeights(backend, streamed[block], b, streamedStep(backend, m, step, downColumnTiles(block)));
         // One round on both blocks leaves only the prediction of block 1.
         // Wider steps also read ahead the next round of the same block.
-        if (!prefill && block == 1 && loadSteps(shape, step.plan.rows(), true) == 1 &&
-            store.stats().uses[1].prefetched > beforePrefetch + 1) {
-          printf("  %s: read ahead more than one predicted expert FAIL\n", label.c_str());
-          ++failures;
+        if (!prefill && block == 1 && loadSteps(shape, step.plan.rows(), true, streaming.cycleRows) == 1) {
+          const uint64_t predicted = store.stats().uses[1].prefetched - beforePrefetch;
+          const uint32_t most = streaming.decodeAhead;
+          mostPredicted = std::max(mostPredicted, predicted);
+          if (predicted > most) {
+            printf("  %s: read ahead %llu predicted experts, more than %u FAIL\n", label.c_str(),
+                   (unsigned long long)predicted, most);
+            ++failures;
+          }
         }
         if (got != want) {
           printf("  %s: streamed experts' output differs from the resident experts' FAIL\n", label.c_str());
@@ -645,6 +666,10 @@ int streamedExperts(MetalBackend &backend, const MoeShape &shape, const std::fil
   // follows it by two commands: some of its misses were read ahead whole.
   if (!decodePrefetched) {
     printf("  streamed decode steps never copied a predicted expert read ahead FAIL\n");
+    ++failures;
+  }
+  if (streaming.decodeAhead > 1 && mostPredicted < 2) {
+    printf("  decode steps never copied two predicted experts read ahead FAIL\n");
     ++failures;
   }
   return failures;
@@ -2370,6 +2395,10 @@ int main(int argc, const char *argv[]) {
       printf("%u experts, top %u, hidden %u, %u wide:\n", kFlashNextExperts.experts, kFlashNextExperts.expertsPerToken,
              kFlashNextExperts.hiddenSize, kFlashNextExperts.expertIntermediateSize);
       failures += streamedExperts(backend, kFlashNextExperts, directory.path(), {{Q20, false}});
+      // The 35B's routing as an Apple7/8 start of one lane streams it.
+      printf("one lane on Apple7/8, rounds of %u rows, %u experts ahead:\n", kOneLane.cycleRows, kOneLane.decodeAhead);
+      failures += streamedExperts(backend, kShapes[1], directory.path(), {{Q20, false}, {Q4K, false}, {IQ3S, false}},
+                                  kOneLane);
       failures += integerExpertsReadOnce(backend, directory.path());
       for (bool decode : {false, true}) failures += streamedLateReadAhead(backend, directory.path(), decode);
       if (failures) {

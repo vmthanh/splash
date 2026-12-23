@@ -888,7 +888,7 @@ struct Runtime::Impl {
       moe.emplace(geometry.target.moeShape(), geometry.target.moeRouterFormat);
     mostStepRows = geometry.target.stepRows();
     if (model.expertStore()) {
-      const uint32_t round = ExpertStore::cycleRows();
+      const uint32_t round = model.expertStore()->streaming().cycleRows;
       mostStepRows = std::min(mostStepRows, (geometry.target.lanes + kDraftRows + round - 1) / round * round);
     }
     const bool decodeInt8 = std::ranges::any_of(

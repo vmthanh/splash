@@ -204,8 +204,8 @@ struct ModelMemoryProfile final {
   // A spill-capable target's (planStreamedMemory); disabled for others.
   KvSpillPlan spill{};
   // The pages one lane's prefill command writes at most: a group's where
-  // its routed experts stream (model::kPrefillGroupChunks chunks), zero for
-  // a chunk's (kvWindowFloorBlocks).
+  // its routed experts stream (at most model::kPrefillGroupChunks chunks),
+  // zero for a chunk's (kvWindowFloorBlocks).
   uint32_t commandPages = 0;
   // --max-context, zero for the automatic context (ContextBounds::asked).
   uint32_t requestedContextTokens = 0;

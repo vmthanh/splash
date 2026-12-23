@@ -35,11 +35,11 @@
 // a slot for each routed expert that is not resident (in the first round),
 // never one of an expert the same load routes, and reads the rows of some
 // of them into places of the store's staging, then a repack
-// (moe_expert_load) of those places into their slots. A load of at most 32
-// rows (a decode step's, or a prompt chunk's of so few rows)
-// is one round over every place; any other load stages half the places a
-// round, as many rounds as its rows may need, so that the other half is free
-// for the read-ahead below while the GPU repacks. A run of consecutive
+// (moe_expert_load) of those places into their slots. A load of at most
+// ExpertStreaming::cycleRows rows (a decode step's, or a prompt chunk's of so
+// few rows) is one round over every place; any other load stages half the
+// places a round, as many rounds as its rows may need, so that the other half
+// is free for the read-ahead below while the GPU repacks. A run of consecutive
 // experts' rows that a file stores as they are is read straight from it
 // (F_NOCACHE without the buffer cache): its bytes widened to whole pages, into
 // places that start on a page, and the repack starts from the rows' offset
@@ -106,6 +106,7 @@
 #include "metal/MetalBackend.hpp"
 #include "model/ExpertChunkLayout.hpp"
 #include "model/ExpertStoreStats.hpp"
+#include "model/ExpertStreaming.hpp"
 #include "model/GgufImage.hpp"
 #include "model/SsdReaders.hpp"
 #include "model/WeightMemory.hpp"
@@ -168,6 +169,8 @@ struct ExpertStoreOptions final {
   // Retain demand reads for small decode steps as reclaimable system file
   // pages outside memoryBytes. No speculative reads or prefill populate it.
   bool fileCache = false;
+  // Its rounds' rows and its read-ahead (ExpertStreaming::of).
+  ExpertStreaming streaming = {};
 };
 
 class ExpertStore final : public ops::MoeExpertStream, public WeightMemory {
@@ -188,10 +191,10 @@ public:
   ExpertStore(const ExpertStore &) = delete;
   ExpertStore &operator=(const ExpertStore &) = delete;
 
-  // The most rows a decode step routes in one round of loads: a step of more
-  // rows stages its experts in as many rounds of half the staging as they may
-  // take.
-  [[nodiscard]] static uint32_t cycleRows() noexcept;
+  // How it streams, as its options asked: a decode step of more than its
+  // cycleRows stages its experts in as many rounds of half the staging as
+  // they may take.
+  [[nodiscard]] const ExpertStreaming &streaming() const noexcept;
 
   // Block `block`'s routed segments (the format and size of its size's
   // slots), chunks and slot table, which `weights` reads them through, and,
@@ -239,14 +242,17 @@ public:
   // in flight and after a failed load the store stays as it is. Each chunk
   // it takes back logs a line.
   [[nodiscard]] metal::AllocationResult growTowardCap(const metal::AllocationAdmission &admit);
-  // The bytes a store of these blocks allocates besides its chunks: its
-  // staging, slot tables, jobs and a cycle's load's prediction buffers.
-  [[nodiscard]] static uint64_t fixedBytes(const StreamedBlocks &blocks, ops::MoeShape shape);
+  // The bytes a store of these blocks that streams as `streaming` allocates
+  // besides its chunks: its staging, slot tables, jobs and a cycle's load's
+  // prediction buffers.
+  [[nodiscard]] static uint64_t fixedBytes(const StreamedBlocks &blocks, ops::MoeShape shape,
+                                           const ExpertStreaming &streaming = {});
   // The smallest store of these blocks (ExpertStoreOptions::memoryBytes and
   // floorBytes), which the constructor refuses a byte less than: its fixed
   // bytes, a block's experts of each streamed size and every expert of a
   // size of one block.
-  [[nodiscard]] static uint64_t minimumBytes(const StreamedBlocks &blocks, ops::MoeShape shape);
+  [[nodiscard]] static uint64_t minimumBytes(const StreamedBlocks &blocks, ops::MoeShape shape,
+                                             const ExpertStreaming &streaming = {});
 
 private:
   struct Impl;

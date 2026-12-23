@@ -59,6 +59,9 @@ struct ModelLoadOptions final {
   double expertFloorShare = kExpertFloorShare;
   std::shared_ptr<SsdReaders> readers;
   gguf::Float16Weights weights = gguf::Float16Weights::Published;
+  // How the experts of expertMemoryBytes stream (ExpertStoreOptions::
+  // streaming).
+  ExpertStreaming expertStreaming = {};
   // Reuse the sizing pass's snapshot (including an absent sidecar); without
   // that pass a direct Inkling load discovers the adapter itself.
   std::optional<Inkling2LoopAdapter> adapter = {};
@@ -223,17 +226,19 @@ void withPrefillArena(
     metal::MetalBackend &backend, const LoadedModel &model, const ops::ExecutionPlans &operators, kv::Format format,
     const std::function<void(const ops::PrefillFfnBuffers &, const std::array<metal::MetalBuffer, 2> &)> &use);
 // What of a model streams from the SSD, which its arenas rest on: a target
-// whose routed experts stream runs its prefill commands as groups
-// (RuntimeGeometry::prefillChunks), the step of one whose table streams
-// stages its rows, of tableRowBytes each (zero: the table loads), and a
-// runtime whose K/V spills (RuntimeContext's readers) runs groups too, which
-// read an attention layer's spilled history once each, and holds where its
-// verifies' listed blocks are. loaded() is what streams of `model` as it
-// loaded, and its K/V when `kv` says it spills.
+// whose routed experts stream runs its prefill commands as groups of
+// groupChunks chunks (RuntimeGeometry::prefillChunks), the step of one whose
+// table streams stages its rows, of tableRowBytes each (zero: the table
+// loads), and a runtime whose K/V spills (RuntimeContext's readers) runs
+// groups of kPrefillGroupChunks, which read an attention layer's spilled
+// history once each, and holds where its verifies' listed blocks are.
+// loaded() is what streams of `model` as it loaded, and its K/V when `kv`
+// says it spills.
 struct StreamedParts final {
   bool experts = false;
   uint64_t tableRowBytes = 0;
   bool kv = false;
+  uint32_t groupChunks = kPrefillGroupChunks;
 
   [[nodiscard]] static StreamedParts loaded(const LoadedModel &model, bool kv = false) noexcept;
 };

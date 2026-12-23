@@ -127,19 +127,23 @@ struct StreamedSettings final {
 // holds (takeLoadOption). A part the plan holds whole loads with the weights,
 // and one it streams streams through the store it gives the part, the
 // routed experts' all of it its floor from the load on, as a SIZE's is:
-// serve's grows to it as memory allows. Throws std::runtime_error where the
-// plan cannot hold the model, with why.
+// serve's grows to it as memory allows. Experts stream as that start's do
+// (model::ExpertStreaming::of), through a SIZE too. Throws
+// std::runtime_error where the plan cannot hold the model, with why.
 inline void planStreamedParts(metal::MetalBackend &backend, const std::filesystem::path &root,
                               const model::ModelDescriptor &descriptor, const ops::ExecutionPlans &operators,
                               kv::Format kvFormat, ops::GdnStateFormat stateFormat, uint32_t lanes,
                               uint64_t maximumMemoryBytes, const StreamedSettings &settings,
                               model::ModelLoadOptions &options) {
   using Mode = engine::StreamedSetting::Mode;
+  const bool apple7Or8 = backend.capabilities().isApple7Or8();
+  options.expertStreaming = model::ExpertStreaming::of(apple7Or8, lanes);
   if (settings.experts.mode != Mode::Auto && settings.table.mode != Mode::Auto)
     return;
   const model::StreamableWeights streamable = model::streamableWeights(
       root, descriptor,
-      {.streamExperts = true, .streamTable = settings.table.mode != Mode::Off, .weights = options.weights});
+      {.streamExperts = true, .streamTable = settings.table.mode != Mode::Off, .weights = options.weights},
+      apple7Or8, options.expertStreaming);
   if ((settings.experts.mode != Mode::Auto || !streamable.expertBytes) &&
       (settings.table.mode != Mode::Auto || !streamable.tableBytes))
     return;
@@ -159,7 +163,9 @@ inline void planStreamedParts(metal::MetalBackend &backend, const std::filesyste
     for (const bool experts : {false, true}) {
       const model::ModelMemoryPlan arenas = model::plannedRuntimeMemory(
           descriptor, target, operators, kvFormat, stateFormat,
-          {.experts = experts && streamable.expertBytes, .tableRowBytes = table ? streamable.tableRowBytes : 0},
+          {.experts = experts && streamable.expertBytes,
+           .tableRowBytes = table ? streamable.tableRowBytes : 0,
+           .groupChunks = options.expertStreaming.prefillChunks},
           lanes, sharded);
       arenaBytes[experts][table] =
           arenas.sharedPrefillPlannedAllocatedBytes + arenas.sharedDecodePlannedAllocatedBytes;
