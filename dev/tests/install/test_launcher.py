@@ -2145,7 +2145,7 @@ class LauncherTests(unittest.TestCase):
             program.chmod(0o755)
             return mock.patch.object(launcher.paths, "PYTHON", program)
 
-        unsupported = "Splash needs Apple GPU family 9 or newer (M3 or later)"
+        unsupported = "Splash needs Apple GPU family 7 or newer (M1 or later)"
         for case, setup, arguments, failure, said, output in (
             (
                 "upgrade",

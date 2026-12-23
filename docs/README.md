@@ -16,6 +16,7 @@ These documents run from using Splash to working on it:
 - [Validate](validate.md): the checks, the release check and local benchmarks.
 - [Package](package.md): the release archive and bottle, the desktop app, its
   updates and releases, and private test releases.
+- [16 GB Macs](mac-16gb.md) — run and compare a text-only model on two Macs.
 - [Performance](performance.md): measurements and how they were made.
 - [Quants](quants.md): choosing a quant by memory, closeness to bf16 and
   speed, with measurements per model.

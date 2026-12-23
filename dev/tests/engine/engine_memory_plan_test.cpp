@@ -1946,8 +1946,14 @@ void testDeviceValidationNamesTheThreadgroupWidth() {
 }
 
 void testDeviceValidationMessageNamesWhatTheMacHas() {
-  require(!device().validationMessage(),
-          "the reference device has a validation message");
+  for (auto [family, expected] : {std::pair{7u, GpuClass::Apple7}, {8u, GpuClass::Apple7},
+                                  {9u, GpuClass::Apple9}, {10u, GpuClass::Apple10},
+                                  {11u, GpuClass::Apple11}}) {
+    auto mac = device();
+    mac.appleGpuFamily = family;
+    require(!mac.validationMessage() && mac.gpuClass() == expected,
+            "a supported GPU was refused or assigned the wrong kernel policy");
+  }
   const std::string needs =
       "Splash needs Apple GPU family 7 or newer (M1 or later) on macOS 26.4 "
       "or newer; this Mac has ";
@@ -1962,8 +1968,7 @@ void testDeviceValidationMessageNamesWhatTheMacHas() {
   DeviceCapabilities older = device();
   older.macosMinor = 3;
   require(older.validationMessage().value_or("") ==
-              "Splash needs Apple GPU family 9 or newer (M3 or later) on macOS 26.4 "
-              "or newer; this Mac has test (Apple GPU family 9) on macOS 26.3.0 "
+              needs + "test (Apple GPU family 9) on macOS 26.3.0 "
                       "(macos_26_4_required)",
           "an older macOS was not named against the macOS required");
 }

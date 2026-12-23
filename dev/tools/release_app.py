@@ -543,7 +543,7 @@ def cask(version, checksum, macos_min):
     "~/Library/WebKit/{package_app.BUNDLE_ID}",
   ]
 
-  caveats "Splash needs an Apple M3 or newer and macOS {macos_min} or later."
+  caveats "Splash needs an Apple M1 or newer and macOS {macos_min} or later."
 end
 """
 

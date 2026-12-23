@@ -50,8 +50,9 @@ std::optional<std::string> DeviceCapabilities::validationMessage() const {
     const std::string family =
         appleGpuFamily ? "Apple GPU family " + std::to_string(appleGpuFamily)
                        : "no known Apple GPU family";
-    const std::string required = appleGpuFamily >= 9 ? "9 or newer (M3 or later)" : "7 or newer (M1 or later)";
-    return "Splash needs Apple GPU family " + required + " on macOS " +
+    return "Splash needs Apple GPU family " +
+           std::to_string(kMinimumAppleGpuFamily) +
+           " or newer (M1 or later) on macOS " +
            std::to_string(kMinimumMacosMajor) + '.' +
            std::to_string(kMinimumMacosMinor) + " or newer; this Mac has " +
            deviceName + " (" + family + ") on macOS " + macosVersion() + " (" +

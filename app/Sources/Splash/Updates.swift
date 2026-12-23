@@ -1,5 +1,6 @@
 import Combine
 import Foundation
+import Metal
 import Sparkle
 
 /// Updates the app with Sparkle, from the appcast every release of Splash carries (`SUFeedURL`),
@@ -26,6 +27,8 @@ final class Updates {
     /// Starts Sparkle's schedule of checks, in an app built with the release key.
     func start() {
         guard Bundle.main.object(forInfoDictionaryKey: "SUPublicEDKey") != nil else { return }
+        // The official update feed distributes builds that require M3 or later.
+        guard MTLCreateSystemDefaultDevice()?.supportsFamily(.apple9) == true else { return }
         controller.startUpdater()
     }
 

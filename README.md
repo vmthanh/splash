@@ -1,27 +1,3 @@
-> **Unofficial fork: Splash on M1/M2 Macs.**
-> Splash is built by [Inco](https://github.com/incoai/splash): the engine, the models and the draft
-> models are theirs. This fork only adds support for Apple7/8 GPUs (M1, M2), which upstream Splash
-> does not run on: a kernel policy for those GPUs and Metal kernels written for them.
-> This is a community port, not an official Inco release.
->
-> - **M1/M2:** this branch ports [Splash 1.8.1](docs/release-notes/1.8.1.md) to Apple7/8 GPUs.
->   Packaged builds are listed on [the fork’s releases page](https://github.com/paperniuk/splash/releases).
->   Models you already downloaded run from their folder with `--model-dir`.
-> - **Neural Engine prefill** runs on M1/M2 too: the 27B processes long prompts about 1.5x faster
->   on an M1 Max. `--disable-ane` keeps everything on the GPU.
-> - **Decode on an M1 Max** (27B MLX 4-bit): about 61 tok/s on a code prompt, 46-60 across code
->   and prose prompts; chat prose is slower than code because fewer draft tokens hit.
-> - **Contributors:** [@ghisguth](https://github.com/ghisguth) tested the port on
->   an M2 Max and contributed GGUF and MLX decode speedups; [@sady4850](https://github.com/sady4850)
->   contributed the faster long-context attention and Neural Engine prefill from 128 rows; [@abssoul](https://github.com/abssoul),
->   [@airiclenz](https://github.com/airiclenz) and [@UtmostMaker](https://github.com/UtmostMaker) contributed
->   MoE, scheduler and upstream 1.4.1 work.
-> - **M3 and newer:** use official Splash, `brew install incoai/tap/splash`.
-> - **M1/M2 problems:** open an issue here, not upstream.
->
-> If this port is useful to you, a star here helps, and please star
-> [the original Splash](https://github.com/incoai/splash) too: all of this is built on their work.
-
 # Splash
 
 [![CI](https://github.com/incoai/splash/actions/workflows/ci.yml/badge.svg)](https://github.com/incoai/splash/actions/workflows/ci.yml)
@@ -39,6 +15,18 @@ Splash reuses cached prefixes across requests and conversations, even under
 memory pressure.
 
 ## Quick start
+
+This branch includes the [community M1/M2 port by paperniuk and contributors](https://github.com/paperniuk/splash/releases/tag/1.9.1-m1)
+on top of Splash 1.9.1. It selects dedicated kernels on Apple GPU families 7
+and 8 and keeps the upstream kernel policies for family 9 and later. All
+require macOS 26.4 or later. Use the [source build](docs/README.md) and
+`./splash` from this checkout on both machines to compare them.
+
+On a 16 GB Mac, start with `make serve-16gb`. Once ready, run
+`make bench-16gb` in a second terminal. See the [16 GB test guide](docs/mac-16gb.md)
+for download sizes, a smaller alternative, and how to compare results.
+
+### Official releases for M3 and later
 
 [Download the Splash desktop app](https://github.com/incoai/splash/releases/latest/download/Splash.dmg)
 for an Apple M3 or newer on macOS 26.4 or later, open the disk image and drag
